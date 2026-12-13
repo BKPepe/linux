@@ -428,6 +428,9 @@ struct ath6kl_sta {
 	u8 apsd_info;
 	struct sk_buff_head apsdq;
 	struct aggr_info_conn *aggr_conn;
+
+	/* the AP interface that the client is connected to */
+	struct ath6kl_vif *vif;
 };
 
 struct ath6kl_version {

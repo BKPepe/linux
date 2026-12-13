@@ -1783,6 +1783,28 @@ static bool is_rate_ht40(s32 rate, u8 *mcs, bool *sgi)
 	return false;
 }
 
+/*
+ * The entry of a client of this AP interface. The station table belongs to
+ * the device, and an entry stays in it until the firmware reports the
+ * client as gone, so the address alone is not enough.
+ */
+static struct ath6kl_sta *ath6kl_ap_find_sta(struct ath6kl_vif *vif,
+					     const u8 *mac)
+{
+	struct ath6kl *ar = vif->ar;
+	struct ath6kl_sta *sta;
+	int i;
+
+	for (i = 0; i < AP_MAX_NUM_STA; i++) {
+		sta = &ar->sta_list[i];
+
+		if (sta->vif == vif && !memcmp(sta->mac, mac, ETH_ALEN))
+			return sta;
+	}
+
+	return NULL;
+}
+
 static int ath6kl_get_station(struct wiphy *wiphy, struct wireless_dev *wdev,
 			      const u8 *mac, struct station_info *sinfo)
 {
@@ -1800,14 +1822,13 @@ static int ath6kl_get_station(struct wiphy *wiphy, struct wireless_dev *wdev,
 	 * of a running AP without them, so user space does not take it for
 	 * a station that the driver has lost. No inactive time is given,
 	 * because user space has no way to poll a client of this driver
-	 * once that time is up. The station table belongs to the device,
-	 * as everywhere else in the driver.
+	 * once that time is up.
 	 */
 	if (vif->nw_type == AP_NETWORK) {
 		if (!test_bit(CONNECTED, &vif->flags))
 			return -ENOENT;
 
-		return ath6kl_find_sta(vif, mac) ? 0 : -ENOENT;
+		return ath6kl_ap_find_sta(vif, mac) ? 0 : -ENOENT;
 	}
 
 	if (memcmp(mac, vif->bssid, ETH_ALEN) != 0)
@@ -1897,6 +1918,37 @@ static int ath6kl_get_station(struct wiphy *wiphy, struct wireless_dev *wdev,
 	}
 
 	return 0;
+}
+
+static int ath6kl_dump_station(struct wiphy *wiphy, struct wireless_dev *wdev,
+			       int idx, u8 *mac, struct station_info *sinfo)
+{
+	struct ath6kl_vif *vif = netdev_priv(wdev->netdev);
+	struct ath6kl *ar = vif->ar;
+	struct ath6kl_sta *sta;
+	int i;
+
+	/*
+	 * List the clients of a running AP, without statistics as in
+	 * ath6kl_get_station(). The table is read without a lock, like
+	 * everywhere else in the driver.
+	 */
+	if (vif->nw_type != AP_NETWORK || !test_bit(CONNECTED, &vif->flags))
+		return -ENOENT;
+
+	for (i = 0; i < AP_MAX_NUM_STA; i++) {
+		sta = &ar->sta_list[i];
+
+		if (sta->vif != vif)
+			continue;
+
+		if (idx-- == 0) {
+			memcpy(mac, sta->mac, ETH_ALEN);
+			return 0;
+		}
+	}
+
+	return -ENOENT;
 }
 
 static int ath6kl_set_pmksa(struct wiphy *wiphy, struct net_device *netdev,
@@ -3471,6 +3523,7 @@ static const struct cfg80211_ops ath6kl_cfg80211_ops = {
 	.join_ibss = ath6kl_cfg80211_join_ibss,
 	.leave_ibss = ath6kl_cfg80211_leave_ibss,
 	.get_station = ath6kl_get_station,
+	.dump_station = ath6kl_dump_station,
 	.set_pmksa = ath6kl_set_pmksa,
 	.del_pmksa = ath6kl_del_pmksa,
 	.flush_pmksa = ath6kl_flush_pmksa,
@@ -3661,6 +3714,7 @@ void ath6kl_cfg80211_vif_cleanup(struct ath6kl_vif *vif)
 {
 	struct ath6kl *ar = vif->ar;
 	struct ath6kl_mc_filter *mc_filter, *tmp;
+	int i;
 
 	aggr_module_destroy(vif->aggr_cntxt);
 
@@ -3668,6 +3722,16 @@ void ath6kl_cfg80211_vif_cleanup(struct ath6kl_vif *vif)
 
 	if (vif->nw_type == ADHOC_NETWORK)
 		ar->ibss_if_active = false;
+
+	/*
+	 * The entry of a client stays in the station table until the
+	 * firmware reports the client as gone. It must not point to an
+	 * interface that is freed.
+	 */
+	for (i = 0; i < AP_MAX_NUM_STA; i++) {
+		if (ar->sta_list[i].vif == vif)
+			ar->sta_list[i].vif = NULL;
+	}
 
 	list_for_each_entry_safe(mc_filter, tmp, &vif->mc_filter, list) {
 		list_del(&mc_filter->list);
