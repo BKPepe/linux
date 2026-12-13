@@ -64,6 +64,7 @@ static void ath6kl_sta_reset_stats(struct ath6kl_sta *sta)
 	atomic_set(&sta->tx_packets, 0);
 	atomic64_set(&sta->rx_bytes, 0);
 	atomic64_set(&sta->tx_bytes, 0);
+	sta->rssi = ATH6KL_STA_RSSI_NONE;
 }
 
 static void ath6kl_add_new_sta(struct ath6kl_vif *vif, u8 *mac, u16 aid,

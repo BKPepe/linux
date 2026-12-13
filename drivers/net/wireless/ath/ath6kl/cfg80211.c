@@ -1813,6 +1813,8 @@ static struct ath6kl_sta *ath6kl_ap_find_sta(struct ath6kl_vif *vif,
 static void ath6kl_ap_sta_info(struct ath6kl_sta *sta,
 			       struct station_info *sinfo)
 {
+	s8 rssi = READ_ONCE(sta->rssi);
+
 	sinfo->rx_packets = atomic_read(&sta->rx_packets);
 	sinfo->filled |= BIT_ULL(NL80211_STA_INFO_RX_PACKETS);
 	sinfo->rx_bytes = atomic64_read(&sta->rx_bytes);
@@ -1825,6 +1827,12 @@ static void ath6kl_ap_sta_info(struct ath6kl_sta *sta,
 
 	sinfo->connected_time = ktime_get_seconds() - sta->connected_at;
 	sinfo->filled |= BIT_ULL(NL80211_STA_INFO_CONNECTED_TIME);
+
+	/* the same noise floor as for the signal of a scan result */
+	if (rssi >= ATH6KL_STA_RSSI_MIN) {
+		sinfo->signal = rssi - 95;
+		sinfo->filled |= BIT_ULL(NL80211_STA_INFO_SIGNAL);
+	}
 }
 
 static int ath6kl_get_station(struct wiphy *wiphy, struct wireless_dev *wdev,
