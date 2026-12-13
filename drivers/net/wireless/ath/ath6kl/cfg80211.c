@@ -1805,12 +1805,35 @@ static struct ath6kl_sta *ath6kl_ap_find_sta(struct ath6kl_vif *vif,
 	return NULL;
 }
 
+/*
+ * What the host knows about an AP client. The statistics of the firmware
+ * are not read. No inactive time is given, because user space has no way
+ * to poll a client of this driver once that time is up.
+ */
+static void ath6kl_ap_sta_info(struct ath6kl_sta *sta,
+			       struct station_info *sinfo)
+{
+	sinfo->rx_packets = atomic_read(&sta->rx_packets);
+	sinfo->filled |= BIT_ULL(NL80211_STA_INFO_RX_PACKETS);
+	sinfo->rx_bytes = atomic64_read(&sta->rx_bytes);
+	sinfo->filled |= BIT_ULL(NL80211_STA_INFO_RX_BYTES64);
+
+	sinfo->tx_packets = atomic_read(&sta->tx_packets);
+	sinfo->filled |= BIT_ULL(NL80211_STA_INFO_TX_PACKETS);
+	sinfo->tx_bytes = atomic64_read(&sta->tx_bytes);
+	sinfo->filled |= BIT_ULL(NL80211_STA_INFO_TX_BYTES64);
+
+	sinfo->connected_time = ktime_get_seconds() - sta->connected_at;
+	sinfo->filled |= BIT_ULL(NL80211_STA_INFO_CONNECTED_TIME);
+}
+
 static int ath6kl_get_station(struct wiphy *wiphy, struct wireless_dev *wdev,
 			      const u8 *mac, struct station_info *sinfo)
 {
 	struct net_device *dev = wdev->netdev;
 	struct ath6kl *ar = ath6kl_priv(dev);
 	struct ath6kl_vif *vif = netdev_priv(dev);
+	struct ath6kl_sta *sta;
 	long left;
 	bool sgi;
 	s32 rate;
@@ -1818,17 +1841,20 @@ static int ath6kl_get_station(struct wiphy *wiphy, struct wireless_dev *wdev,
 	u8 mcs;
 
 	/*
-	 * The statistics of an AP client are not read here. Report a client
-	 * of a running AP without them, so user space does not take it for
-	 * a station that the driver has lost. No inactive time is given,
-	 * because user space has no way to poll a client of this driver
-	 * once that time is up.
+	 * Report a client of a running AP, so user space does not take it
+	 * for a station that the driver has lost.
 	 */
 	if (vif->nw_type == AP_NETWORK) {
 		if (!test_bit(CONNECTED, &vif->flags))
 			return -ENOENT;
 
-		return ath6kl_ap_find_sta(vif, mac) ? 0 : -ENOENT;
+		sta = ath6kl_ap_find_sta(vif, mac);
+		if (!sta)
+			return -ENOENT;
+
+		ath6kl_ap_sta_info(sta, sinfo);
+
+		return 0;
 	}
 
 	if (memcmp(mac, vif->bssid, ETH_ALEN) != 0)
@@ -1929,9 +1955,9 @@ static int ath6kl_dump_station(struct wiphy *wiphy, struct wireless_dev *wdev,
 	int i;
 
 	/*
-	 * List the clients of a running AP, without statistics as in
-	 * ath6kl_get_station(). The table is read without a lock, like
-	 * everywhere else in the driver.
+	 * List the clients of a running AP as ath6kl_get_station() reports
+	 * them. The table is read without a lock, like everywhere else in
+	 * the driver.
 	 */
 	if (vif->nw_type != AP_NETWORK || !test_bit(CONNECTED, &vif->flags))
 		return -ENOENT;
@@ -1944,6 +1970,7 @@ static int ath6kl_dump_station(struct wiphy *wiphy, struct wireless_dev *wdev,
 
 		if (idx-- == 0) {
 			memcpy(mac, sta->mac, ETH_ALEN);
+			ath6kl_ap_sta_info(sta, sinfo);
 			return 0;
 		}
 	}
