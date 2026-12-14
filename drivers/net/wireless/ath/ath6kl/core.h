@@ -431,6 +431,13 @@ struct ath6kl_sta {
 
 	/* the AP interface that the client is connected to */
 	struct ath6kl_vif *vif;
+
+	/* data frames of the client, counted like the interface counters */
+	atomic_t rx_packets;
+	atomic_t tx_packets;
+	atomic64_t rx_bytes;
+	atomic64_t tx_bytes;
+	time64_t connected_at;
 };
 
 struct ath6kl_version {

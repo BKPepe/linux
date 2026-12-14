@@ -59,6 +59,15 @@ struct ath6kl_sta *ath6kl_find_sta_by_aid(struct ath6kl *ar, u8 aid)
 	return conn;
 }
 
+static void ath6kl_sta_reset_stats(struct ath6kl_sta *sta)
+{
+	atomic_set(&sta->rx_packets, 0);
+	atomic_set(&sta->tx_packets, 0);
+	atomic64_set(&sta->rx_bytes, 0);
+	atomic64_set(&sta->tx_bytes, 0);
+	sta->connected_at = ktime_get_seconds();
+}
+
 static void ath6kl_add_new_sta(struct ath6kl_vif *vif, u8 *mac, u16 aid,
 			       u8 *wpaie, size_t ielen, u8 keymgmt,
 			       u8 ucipher, u8 auth, u8 apsd_info)
@@ -80,6 +89,7 @@ static void ath6kl_add_new_sta(struct ath6kl_vif *vif, u8 *mac, u16 aid,
 	sta->ucipher = ucipher;
 	sta->auth = auth;
 	sta->apsd_info = apsd_info;
+	ath6kl_sta_reset_stats(sta);
 	sta->vif = vif;
 
 	ar->sta_list_index = ar->sta_list_index | (1 << free_slot);

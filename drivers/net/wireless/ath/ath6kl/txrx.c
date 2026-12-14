@@ -207,7 +207,7 @@ static bool ath6kl_process_psq(struct ath6kl_sta *conn,
 }
 
 static bool ath6kl_powersave_ap(struct ath6kl_vif *vif, struct sk_buff *skb,
-				u32 *flags)
+				u32 *flags, struct ath6kl_sta **sta)
 {
 	struct ethhdr *datap = (struct ethhdr *) skb->data;
 	struct ath6kl_sta *conn = NULL;
@@ -269,6 +269,8 @@ static bool ath6kl_powersave_ap(struct ath6kl_vif *vif, struct sk_buff *skb,
 			/* Inform the caller that the skb is consumed */
 			return true;
 		}
+
+		*sta = conn;
 
 		if (conn->sta_flags & STA_PS_SLEEP) {
 			ps_queued = ath6kl_process_uapsdq(conn,
@@ -359,6 +361,7 @@ netdev_tx_t ath6kl_data_tx(struct sk_buff *skb, struct net_device *dev)
 	struct ath6kl_cookie *cookie = NULL;
 	enum htc_endpoint_id eid = ENDPOINT_UNUSED;
 	struct ath6kl_vif *vif = netdev_priv(dev);
+	struct ath6kl_sta *sta = NULL;
 	u32 map_no = 0;
 	u16 htc_tag = ATH6KL_DATA_PKT_TAG;
 	u8 ac = 99; /* initialize to unmapped ac */
@@ -386,7 +389,7 @@ netdev_tx_t ath6kl_data_tx(struct sk_buff *skb, struct net_device *dev)
 
 	/* AP mode Power saving processing */
 	if (vif->nw_type == AP_NETWORK) {
-		if (ath6kl_powersave_ap(vif, skb, &flags))
+		if (ath6kl_powersave_ap(vif, skb, &flags, &sta))
 			return 0;
 	}
 
@@ -503,6 +506,15 @@ netdev_tx_t ath6kl_data_tx(struct sk_buff *skb, struct net_device *dev)
 
 	ath6kl_dbg_dump(ATH6KL_DBG_RAW_BYTES, __func__, "tx ",
 			skb->data, skb->len);
+
+	/*
+	 * A frame that was queued for a sleeping client comes through here
+	 * a second time, so it is counted where it is handed to HTC.
+	 */
+	if (sta) {
+		atomic_inc(&sta->tx_packets);
+		atomic64_add(skb->len, &sta->tx_bytes);
+	}
 
 	/*
 	 * HTC interface is asynchronous, if this fails, cleanup will
@@ -1430,6 +1442,9 @@ void ath6kl_rx(struct htc_target *target, struct htc_packet *packet)
 			dev_kfree_skb(skb);
 			return;
 		}
+
+		atomic_inc(&conn->rx_packets);
+		atomic64_add(packet->act_len, &conn->rx_bytes);
 
 		/*
 		 * If there is a change in PS state of the STA,
