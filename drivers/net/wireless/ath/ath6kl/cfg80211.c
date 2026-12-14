@@ -1789,6 +1789,7 @@ static int ath6kl_get_station(struct wiphy *wiphy, struct wireless_dev *wdev,
 	struct net_device *dev = wdev->netdev;
 	struct ath6kl *ar = ath6kl_priv(dev);
 	struct ath6kl_vif *vif = netdev_priv(dev);
+	struct ath6kl_sta *sta;
 	long left;
 	bool sgi;
 	s32 rate;
@@ -1800,14 +1801,17 @@ static int ath6kl_get_station(struct wiphy *wiphy, struct wireless_dev *wdev,
 	 * of a running AP without them, so user space does not take it for
 	 * a station that the driver has lost. No inactive time is given,
 	 * because user space has no way to poll a client of this driver
-	 * once that time is up. The station table belongs to the device,
-	 * as everywhere else in the driver.
+	 * once that time is up.
 	 */
 	if (vif->nw_type == AP_NETWORK) {
 		if (!test_bit(CONNECTED, &vif->flags))
 			return -ENOENT;
 
-		return ath6kl_find_sta(vif, mac) ? 0 : -ENOENT;
+		spin_lock_bh(&ar->sta_lock);
+		sta = ath6kl_find_sta(vif, mac);
+		spin_unlock_bh(&ar->sta_lock);
+
+		return sta ? 0 : -ENOENT;
 	}
 
 	if (memcmp(mac, vif->bssid, ETH_ALEN) != 0)
@@ -3661,6 +3665,14 @@ void ath6kl_cfg80211_vif_cleanup(struct ath6kl_vif *vif)
 {
 	struct ath6kl *ar = vif->ar;
 	struct ath6kl_mc_filter *mc_filter, *tmp;
+
+	/*
+	 * Forget the clients that the interface still has in the station
+	 * table, because the aggregation state of a client points to that
+	 * of the interface. Nothing here waits for a firmware event or a
+	 * frame that is being handled for the interface at this moment.
+	 */
+	ath6kl_ap_flush_sta(vif);
 
 	aggr_module_destroy(vif->aggr_cntxt);
 

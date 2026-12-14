@@ -35,7 +35,8 @@ struct ath6kl_sta *ath6kl_find_sta(struct ath6kl_vif *vif, const u8 *node_addr)
 	max_conn = (vif->nw_type == AP_NETWORK) ? AP_MAX_NUM_STA : 0;
 
 	for (i = 0; i < max_conn; i++) {
-		if (memcmp(node_addr, ar->sta_list[i].mac, ETH_ALEN) == 0) {
+		if (ar->sta_list[i].vif == vif &&
+		    memcmp(node_addr, ar->sta_list[i].mac, ETH_ALEN) == 0) {
 			conn = &ar->sta_list[i];
 			break;
 		}
@@ -69,6 +70,11 @@ static void ath6kl_add_new_sta(struct ath6kl_vif *vif, u8 *mac, u16 aid,
 	free_slot = aid - 1;
 
 	sta = &ar->sta_list[free_slot];
+
+	/* set the aggregation state up before the entry is filled */
+	aggr_conn_init(vif, vif->aggr_cntxt, sta->aggr_conn);
+
+	spin_lock_bh(&ar->sta_lock);
 	memcpy(sta->mac, mac, ETH_ALEN);
 	if (ielen <= ATH6KL_MAX_IE)
 		memcpy(sta->wpa_ie, wpaie, ielen);
@@ -77,16 +83,47 @@ static void ath6kl_add_new_sta(struct ath6kl_vif *vif, u8 *mac, u16 aid,
 	sta->ucipher = ucipher;
 	sta->auth = auth;
 	sta->apsd_info = apsd_info;
+	sta->vif = vif;
 
 	ar->sta_list_index = ar->sta_list_index | (1 << free_slot);
 	ar->ap_stats.sta[free_slot].aid = cpu_to_le32(aid);
-	aggr_conn_init(vif, vif->aggr_cntxt, sta->aggr_conn);
+	spin_unlock_bh(&ar->sta_lock);
 }
 
-static void ath6kl_sta_cleanup(struct ath6kl *ar, u8 i)
+/*
+ * Clean the entry if it stands for a client of the interface and, with an
+ * address given, for the client with that address. Returns the association
+ * ID of the client that it removed, or 0.
+ */
+static u8 ath6kl_sta_cleanup(struct ath6kl_vif *vif, u8 i, const u8 *mac)
 {
+	struct ath6kl *ar = vif->ar;
 	struct ath6kl_sta *sta = &ar->sta_list[i];
 	struct ath6kl_mgmt_buff *entry, *tmp;
+	u8 aid;
+
+	/*
+	 * Take the entry out of the table first. Two contexts can come here
+	 * for one entry, and only the first of them may clean it.
+	 */
+	spin_lock_bh(&ar->sta_lock);
+	aid = sta->aid;
+	if (!aid || sta->vif != vif ||
+	    (mac && memcmp(sta->mac, mac, ETH_ALEN) != 0)) {
+		spin_unlock_bh(&ar->sta_lock);
+		return 0;
+	}
+
+	memset(&ar->ap_stats.sta[aid - 1], 0,
+	       sizeof(struct wmi_per_sta_stat));
+	sta->vif = NULL;
+	eth_zero_addr(sta->mac);
+	memset(sta->wpa_ie, 0, ATH6KL_MAX_IE);
+	sta->aid = 0;
+	sta->sta_flags = 0;
+
+	ar->sta_list_index = ar->sta_list_index & ~(1 << i);
+	spin_unlock_bh(&ar->sta_lock);
 
 	/* empty the queued pkts in the PS queue if any */
 	spin_lock_bh(&sta->psq_lock);
@@ -103,20 +140,26 @@ static void ath6kl_sta_cleanup(struct ath6kl *ar, u8 i)
 
 	spin_unlock_bh(&sta->psq_lock);
 
-	memset(&ar->ap_stats.sta[sta->aid - 1], 0,
-	       sizeof(struct wmi_per_sta_stat));
-	eth_zero_addr(sta->mac);
-	memset(sta->wpa_ie, 0, ATH6KL_MAX_IE);
-	sta->aid = 0;
-	sta->sta_flags = 0;
-
-	ar->sta_list_index = ar->sta_list_index & ~(1 << i);
 	aggr_reset_state(sta->aggr_conn);
+
+	return aid;
 }
 
-static u8 ath6kl_remove_sta(struct ath6kl *ar, u8 *mac, u16 reason)
+/* true if sta_list_index marks no client */
+static bool ath6kl_sta_list_empty(struct ath6kl *ar)
 {
-	u8 i, removed = 0;
+	bool empty;
+
+	spin_lock_bh(&ar->sta_lock);
+	empty = !ar->sta_list_index;
+	spin_unlock_bh(&ar->sta_lock);
+
+	return empty;
+}
+
+static u8 ath6kl_remove_sta(struct ath6kl_vif *vif, u8 *mac, u16 reason)
+{
+	u8 i, aid, removed = 0;
 
 	if (is_zero_ether_addr(mac))
 		return removed;
@@ -125,18 +168,16 @@ static u8 ath6kl_remove_sta(struct ath6kl *ar, u8 *mac, u16 reason)
 		ath6kl_dbg(ATH6KL_DBG_TRC, "deleting all station\n");
 
 		for (i = 0; i < AP_MAX_NUM_STA; i++) {
-			if (!is_zero_ether_addr(ar->sta_list[i].mac)) {
-				ath6kl_sta_cleanup(ar, i);
+			if (ath6kl_sta_cleanup(vif, i, NULL))
 				removed = 1;
-			}
 		}
 	} else {
 		for (i = 0; i < AP_MAX_NUM_STA; i++) {
-			if (memcmp(ar->sta_list[i].mac, mac, ETH_ALEN) == 0) {
+			aid = ath6kl_sta_cleanup(vif, i, mac);
+			if (aid) {
 				ath6kl_dbg(ATH6KL_DBG_TRC,
 					   "deleting station %pM aid=%d reason=%d\n",
-					   mac, ar->sta_list[i].aid, reason);
-				ath6kl_sta_cleanup(ar, i);
+					   mac, aid, reason);
 				removed = 1;
 				break;
 			}
@@ -144,6 +185,30 @@ static u8 ath6kl_remove_sta(struct ath6kl *ar, u8 *mac, u16 reason)
 	}
 
 	return removed;
+}
+
+/*
+ * Forget the clients that an AP interface still has in the station table.
+ * The firmware reports a client as gone only while it runs, and the report
+ * is only taken while the interface exists.
+ */
+void ath6kl_ap_flush_sta(struct ath6kl_vif *vif)
+{
+	struct ath6kl *ar = vif->ar;
+	bool removed = false;
+	u8 i;
+
+	for (i = 0; i < AP_MAX_NUM_STA; i++) {
+		if (ath6kl_sta_cleanup(vif, i, NULL))
+			removed = true;
+	}
+
+	/* if no more associated STAs, empty the mcast PS q */
+	if (removed && ath6kl_sta_list_empty(ar)) {
+		spin_lock_bh(&ar->mcastpsq_lock);
+		skb_queue_purge(&ar->mcastpsq);
+		spin_unlock_bh(&ar->mcastpsq_lock);
+	}
 }
 
 enum htc_endpoint_id ath6kl_ac2_endpoint_id(void *devt, u8 ac)
@@ -381,6 +446,17 @@ void ath6kl_connect_ap_mode_bss(struct ath6kl_vif *vif, u16 channel)
 	ik = &ar->ap_mode_bkey;
 
 	ath6kl_dbg(ATH6KL_DBG_WLAN_CFG, "AP mode started on %u MHz\n", channel);
+
+	/*
+	 * A client that the firmware did not report as gone before the AP
+	 * stopped is still in the station table. Forget such clients now,
+	 * in the context of the firmware events and of the receive path,
+	 * which uses the aggregation state of a client without a lock. A
+	 * channel switch of a running AP comes here with CONNECTED set, and
+	 * its entries stay.
+	 */
+	if (!test_bit(CONNECTED, &vif->flags))
+		ath6kl_ap_flush_sta(vif);
 
 	switch (vif->auth_mode) {
 	case NONE_AUTH:
@@ -937,7 +1013,7 @@ void ath6kl_dtimexpiry_event(struct ath6kl_vif *vif)
 	 * expiry cmd' going from the host to the firmware & the DTIM
 	 * expiry event happening from the firmware to the host.
 	 */
-	if (!ar->sta_list_index)
+	if (ath6kl_sta_list_empty(ar))
 		return;
 
 	spin_lock_bh(&ar->mcastpsq_lock);
@@ -995,11 +1071,11 @@ void ath6kl_disconnect_event(struct ath6kl_vif *vif, u8 reason, u8 *bssid,
 					     GFP_KERNEL);
 		}
 
-		if (!ath6kl_remove_sta(ar, bssid, prot_reason_status))
+		if (!ath6kl_remove_sta(vif, bssid, prot_reason_status))
 			return;
 
 		/* if no more associated STAs, empty the mcast PS q */
-		if (ar->sta_list_index == 0) {
+		if (ath6kl_sta_list_empty(ar)) {
 			spin_lock_bh(&ar->mcastpsq_lock);
 			skb_queue_purge(&ar->mcastpsq);
 			spin_unlock_bh(&ar->mcastpsq_lock);
