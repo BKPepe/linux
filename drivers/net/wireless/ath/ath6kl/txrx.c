@@ -1445,6 +1445,8 @@ void ath6kl_rx(struct htc_target *target, struct htc_packet *packet)
 
 		atomic_inc(&conn->rx_packets);
 		atomic64_add(packet->act_len, &conn->rx_bytes);
+		if (dhdr->rssi >= ATH6KL_STA_RSSI_MIN)
+			WRITE_ONCE(conn->rssi, dhdr->rssi);
 
 		/*
 		 * If there is a change in PS state of the STA,

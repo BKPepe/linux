@@ -410,6 +410,15 @@ struct ath6kl_mgmt_buff {
 	u8 buf[];
 };
 
+/*
+ * The rssi in the header of a received frame is taken as dB above a nominal
+ * noise floor, the one that the signal of a scan result assumes as well. A
+ * value below the minimum is not taken as a signal.
+ */
+#define ATH6KL_NOISE_FLOOR_DBM		(-95)
+#define ATH6KL_STA_RSSI_MIN		(-20)
+#define ATH6KL_STA_RSSI_NONE		S8_MIN
+
 struct ath6kl_sta {
 	u16 sta_flags;
 	u8 mac[ETH_ALEN];
@@ -438,6 +447,9 @@ struct ath6kl_sta {
 	atomic64_t rx_bytes;
 	atomic64_t tx_bytes;
 	time64_t connected_at;
+
+	/* rssi of the last data frame, ATH6KL_STA_RSSI_NONE before it */
+	s8 rssi;
 };
 
 struct ath6kl_version {
