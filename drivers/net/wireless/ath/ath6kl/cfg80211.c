@@ -1109,24 +1109,77 @@ out:
 	vif->scan_req = NULL;
 }
 
-void ath6kl_cfg80211_ch_switch_notify(struct ath6kl_vif *vif, int freq,
-				      enum wmi_phy_mode mode)
+/*
+ * Tells cfg80211 the channel of the APs that the firmware has started. The
+ * work runs with the wiphy mutex held, and an interface is only unregistered
+ * with that mutex held, so an interface found on the list stays until the
+ * work is done with it.
+ */
+static void ath6kl_cfg80211_ch_switch_work(struct wiphy *wiphy,
+					   struct wiphy_work *work)
 {
+	struct ath6kl *ar = container_of(work, struct ath6kl, ch_switch_work);
+	struct ath6kl_vif *vif, *found;
+	struct ieee80211_channel *chan;
 	struct cfg80211_chan_def chandef;
+	int freq = 0;
+	u8 idx;
+
+	for (idx = 0; idx < ATH6KL_VIF_MAX; idx++) {
+		found = NULL;
+
+		spin_lock_bh(&ar->list_lock);
+		if (ar->ch_switch_pending & BIT(idx)) {
+			ar->ch_switch_pending &= ~BIT(idx);
+			freq = ar->ch_switch_freq[idx];
+			list_for_each_entry(vif, &ar->vif_list, list) {
+				if (vif->fw_vif_idx == idx) {
+					found = vif;
+					break;
+				}
+			}
+		}
+		spin_unlock_bh(&ar->list_lock);
+
+		/* the interface can be gone or no AP any more by now */
+		if (!found ||
+		    (found->wdev.iftype != NL80211_IFTYPE_AP &&
+		     found->wdev.iftype != NL80211_IFTYPE_P2P_GO) ||
+		    !found->wdev.links[0].ap.beacon_interval)
+			continue;
+
+		chan = ieee80211_get_channel(wiphy, freq);
+		if (!chan)
+			continue;
+
+		/* we actually don't know the phymode, default to HT20 */
+		cfg80211_chandef_create(&chandef, chan,
+					ath6kl_band_2ghz.ht_cap.ht_supported ?
+						NL80211_CHAN_HT20 :
+						NL80211_CHAN_NO_HT);
+
+		cfg80211_ch_switch_notify(found->ndev, &chandef, 0);
+	}
+}
+
+/*
+ * Called where the firmware events are handled, which must not wait for the
+ * wiphy mutex. So the notification is left to a wiphy work.
+ */
+void ath6kl_cfg80211_ch_switch_notify(struct ath6kl_vif *vif, int freq)
+{
+	struct ath6kl *ar = vif->ar;
 
 	ath6kl_dbg(ATH6KL_DBG_WLAN_CFG,
-		   "channel switch notify nw_type %d freq %d mode %d\n",
-		   vif->nw_type, freq, mode);
+		   "channel switch notify nw_type %d freq %d\n",
+		   vif->nw_type, freq);
 
-	cfg80211_chandef_create(&chandef,
-				ieee80211_get_channel(vif->ar->wiphy, freq),
-				(mode == WMI_11G_HT20 &&
-				 ath6kl_band_2ghz.ht_cap.ht_supported) ?
-					NL80211_CHAN_HT20 : NL80211_CHAN_NO_HT);
+	spin_lock_bh(&ar->list_lock);
+	ar->ch_switch_freq[vif->fw_vif_idx] = freq;
+	ar->ch_switch_pending |= BIT(vif->fw_vif_idx);
+	spin_unlock_bh(&ar->list_lock);
 
-	wiphy_lock(vif->ar->wiphy);
-	cfg80211_ch_switch_notify(vif->ndev, &chandef, 0);
-	wiphy_unlock(vif->ar->wiphy);
+	wiphy_work_queue(ar->wiphy, &ar->ch_switch_work);
 }
 
 static int ath6kl_cfg80211_add_key(struct wiphy *wiphy, struct wireless_dev *wdev,
@@ -3649,6 +3702,11 @@ void ath6kl_cfg80211_vif_cleanup(struct ath6kl_vif *vif)
 
 	aggr_module_destroy(vif->aggr_cntxt);
 
+	/* a channel report for this index is not for the next interface on it */
+	spin_lock_bh(&ar->list_lock);
+	ar->ch_switch_pending &= ~BIT(vif->fw_vif_idx);
+	spin_unlock_bh(&ar->list_lock);
+
 	ar->avail_idx_map |= BIT(vif->fw_vif_idx);
 
 	if (vif->nw_type == ADHOC_NETWORK)
@@ -4032,6 +4090,7 @@ struct ath6kl *ath6kl_cfg80211_create(void)
 
 	ar = wiphy_priv(wiphy);
 	ar->wiphy = wiphy;
+	wiphy_work_init(&ar->ch_switch_work, ath6kl_cfg80211_ch_switch_work);
 
 	return ar;
 }
