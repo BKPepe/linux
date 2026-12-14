@@ -146,6 +146,38 @@ static u8 ath6kl_remove_sta(struct ath6kl *ar, u8 *mac, u16 reason)
 	return removed;
 }
 
+/*
+ * Remove the stations that an interface leaves in the table. Their
+ * aggregation state points to the interface, and its timer uses it. The
+ * receive path has to be done with the interface.
+ */
+void ath6kl_cleanup_vif_stas(struct ath6kl_vif *vif)
+{
+	struct ath6kl *ar = vif->ar;
+	struct ath6kl_sta *sta;
+	u8 i;
+
+	for (i = 0; i < AP_MAX_NUM_STA; i++) {
+		sta = &ar->sta_list[i];
+
+		/* set by aggr_conn_init(), which also sets up the timer */
+		if (sta->aggr_conn->dev != vif->ndev)
+			continue;
+
+		if (!is_zero_ether_addr(sta->mac))
+			ath6kl_sta_cleanup(ar, i);
+		else
+			aggr_reset_state(sta->aggr_conn);
+	}
+
+	/* if no more associated STAs, empty the mcast PS q */
+	if (ar->sta_list_index == 0) {
+		spin_lock_bh(&ar->mcastpsq_lock);
+		skb_queue_purge(&ar->mcastpsq);
+		spin_unlock_bh(&ar->mcastpsq_lock);
+	}
+}
+
 enum htc_endpoint_id ath6kl_ac2_endpoint_id(void *devt, u8 ac)
 {
 	struct ath6kl *ar = devt;
