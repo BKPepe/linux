@@ -1885,7 +1885,8 @@ void ath6kl_init_hw_restart(struct ath6kl *ar)
 
 void ath6kl_stop_txrx(struct ath6kl *ar)
 {
-	struct ath6kl_vif *vif, *tmp_vif;
+	struct aggr_info_conn *conn;
+	struct ath6kl_vif *vif;
 	int i;
 
 	set_bit(DESTROY_IN_PROGRESS, &ar->flag);
@@ -1895,13 +1896,22 @@ void ath6kl_stop_txrx(struct ath6kl *ar)
 		return;
 	}
 
-	for (i = 0; i < AP_MAX_NUM_STA; i++)
-		aggr_reset_state(ar->sta_list[i].aggr_conn);
-
 	spin_lock_bh(&ar->list_lock);
-	list_for_each_entry_safe(vif, tmp_vif, &ar->vif_list, list) {
+	/* the next entry can go while the lock is dropped, so take the first */
+	while (!list_empty(&ar->vif_list)) {
+		vif = list_first_entry(&ar->vif_list, struct ath6kl_vif, list);
 		list_del(&vif->list);
 		spin_unlock_bh(&ar->list_lock);
+		/* see ath6kl_cfg80211_del_iface() */
+		synchronize_srcu(&ath6kl_vif_srcu);
+		/* the receive path is done with the stations of the AP now */
+		if (vif->nw_type == AP_NETWORK) {
+			for (i = 0; i < AP_MAX_NUM_STA; i++) {
+				conn = ar->sta_list[i].aggr_conn;
+				if (conn->dev == vif->ndev)
+					aggr_reset_state(conn);
+			}
+		}
 		ath6kl_cfg80211_vif_stop(vif, test_bit(WMI_READY, &ar->flag));
 		rtnl_lock();
 		/*
@@ -1916,6 +1926,10 @@ void ath6kl_stop_txrx(struct ath6kl *ar)
 		spin_lock_bh(&ar->list_lock);
 	}
 	spin_unlock_bh(&ar->list_lock);
+
+	/* and those that an AP deleted earlier left in the table */
+	for (i = 0; i < AP_MAX_NUM_STA; i++)
+		aggr_reset_state(ar->sta_list[i].aggr_conn);
 
 	clear_bit(WMI_READY, &ar->flag);
 

@@ -1622,6 +1622,12 @@ static int ath6kl_cfg80211_del_iface(struct wiphy *wiphy,
 	list_del(&vif->list);
 	spin_unlock_bh(&ar->list_lock);
 
+	/*
+	 * A frame, a firmware event or a transmit completion that is being
+	 * handled can have looked the interface up before it left the list.
+	 */
+	synchronize_srcu(&ath6kl_vif_srcu);
+
 	ath6kl_cfg80211_vif_stop(vif, test_bit(WMI_READY, &ar->flag));
 
 	ath6kl_cfg80211_vif_cleanup(vif);
@@ -3712,6 +3718,10 @@ void ath6kl_cfg80211_vif_cleanup(struct ath6kl_vif *vif)
 {
 	struct ath6kl *ar = vif->ar;
 	struct ath6kl_mc_filter *mc_filter, *tmp;
+
+	/* their handlers use the interface */
+	timer_shutdown_sync(&vif->disconnect_timer);
+	timer_shutdown_sync(&vif->sched_scan_timer);
 
 	aggr_module_destroy(vif->aggr_cntxt);
 
