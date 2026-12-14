@@ -59,12 +59,14 @@ struct ath6kl_sta *ath6kl_find_sta_by_aid(struct ath6kl *ar, u8 aid)
 	return conn;
 }
 
-static void ath6kl_add_new_sta(struct ath6kl_vif *vif, u8 *mac, u16 aid,
-			       u8 *wpaie, size_t ielen, u8 keymgmt,
-			       u8 ucipher, u8 auth, u8 apsd_info)
+/* returns the generation of the station table with the new client in it */
+static int ath6kl_add_new_sta(struct ath6kl_vif *vif, u8 *mac, u16 aid,
+			      u8 *wpaie, size_t ielen, u8 keymgmt,
+			      u8 ucipher, u8 auth, u8 apsd_info)
 {
 	struct ath6kl *ar = vif->ar;
 	struct ath6kl_sta *sta;
+	int generation;
 	u8 free_slot;
 
 	free_slot = aid - 1;
@@ -87,7 +89,10 @@ static void ath6kl_add_new_sta(struct ath6kl_vif *vif, u8 *mac, u16 aid,
 
 	ar->sta_list_index = ar->sta_list_index | (1 << free_slot);
 	ar->ap_stats.sta[free_slot].aid = cpu_to_le32(aid);
+	generation = ++ar->sta_generation;
 	spin_unlock_bh(&ar->sta_lock);
+
+	return generation;
 }
 
 /*
@@ -123,6 +128,7 @@ static u8 ath6kl_sta_cleanup(struct ath6kl_vif *vif, u8 i, const u8 *mac)
 	sta->sta_flags = 0;
 
 	ar->sta_list_index = ar->sta_list_index & ~(1 << i);
+	ar->sta_generation++;
 	spin_unlock_bh(&ar->sta_lock);
 
 	/* empty the queued pkts in the PS queue if any */
@@ -503,6 +509,7 @@ void ath6kl_connect_ap_mode_sta(struct ath6kl_vif *vif, u16 aid, u8 *mac_addr,
 	u8 *ies = NULL, *wpa_ie = NULL, *pos;
 	size_t ies_len = 0;
 	struct station_info *sinfo;
+	int generation;
 
 	ath6kl_dbg(ATH6KL_DBG_TRC, "new station %pM aid=%d\n", mac_addr, aid);
 
@@ -556,17 +563,16 @@ void ath6kl_connect_ap_mode_sta(struct ath6kl_vif *vif, u16 aid, u8 *mac_addr,
 		pos += 2 + pos[1];
 	}
 
-	ath6kl_add_new_sta(vif, mac_addr, aid, wpa_ie,
-			   wpa_ie ? 2 + wpa_ie[1] : 0,
-			   keymgmt, ucipher, auth, apsd_info);
+	generation = ath6kl_add_new_sta(vif, mac_addr, aid, wpa_ie,
+					wpa_ie ? 2 + wpa_ie[1] : 0,
+					keymgmt, ucipher, auth, apsd_info);
 
 	/* send event to application */
 	sinfo = kzalloc_obj(*sinfo);
 	if (!sinfo)
 		return;
 
-	/* TODO: sinfo.generation */
-
+	sinfo->generation = generation;
 	sinfo->assoc_req_ies = ies;
 	sinfo->assoc_req_ies_len = ies_len;
 
