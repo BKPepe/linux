@@ -66,6 +66,7 @@ static void ath6kl_sta_reset_stats(struct ath6kl_sta *sta)
 	atomic64_set(&sta->rx_bytes, 0);
 	atomic64_set(&sta->tx_bytes, 0);
 	sta->connected_at = ktime_get_seconds();
+	WRITE_ONCE(sta->rssi, ATH6KL_STA_RSSI_NONE);
 }
 
 /* returns the generation of the station table with the new client in it */

@@ -1792,6 +1792,9 @@ static bool is_rate_ht40(s32 rate, u8 *mcs, bool *sgi)
 static void ath6kl_ap_sta_info(struct ath6kl *ar, struct ath6kl_sta *sta,
 			       struct station_info *sinfo)
 {
+	/* the receive path sets the rssi without sta_lock */
+	s8 rssi = READ_ONCE(sta->rssi);
+
 	sinfo->generation = ar->sta_generation;
 
 	sinfo->rx_packets = atomic_read(&sta->rx_packets);
@@ -1806,6 +1809,11 @@ static void ath6kl_ap_sta_info(struct ath6kl *ar, struct ath6kl_sta *sta,
 
 	sinfo->connected_time = ktime_get_seconds() - sta->connected_at;
 	sinfo->filled |= BIT_ULL(NL80211_STA_INFO_CONNECTED_TIME);
+
+	if (rssi >= ATH6KL_STA_RSSI_MIN) {
+		sinfo->signal = rssi + ATH6KL_NOISE_FLOOR_DBM;
+		sinfo->filled |= BIT_ULL(NL80211_STA_INFO_SIGNAL);
+	}
 }
 
 static int ath6kl_get_station(struct wiphy *wiphy, struct wireless_dev *wdev,
