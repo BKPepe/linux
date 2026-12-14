@@ -1793,6 +1793,19 @@ static void ath6kl_ap_sta_info(struct ath6kl *ar, struct ath6kl_sta *sta,
 			       struct station_info *sinfo)
 {
 	sinfo->generation = ar->sta_generation;
+
+	sinfo->rx_packets = atomic_read(&sta->rx_packets);
+	sinfo->filled |= BIT_ULL(NL80211_STA_INFO_RX_PACKETS);
+	sinfo->rx_bytes = atomic64_read(&sta->rx_bytes);
+	sinfo->filled |= BIT_ULL(NL80211_STA_INFO_RX_BYTES64);
+
+	sinfo->tx_packets = atomic_read(&sta->tx_packets);
+	sinfo->filled |= BIT_ULL(NL80211_STA_INFO_TX_PACKETS);
+	sinfo->tx_bytes = atomic64_read(&sta->tx_bytes);
+	sinfo->filled |= BIT_ULL(NL80211_STA_INFO_TX_BYTES64);
+
+	sinfo->connected_time = ktime_get_seconds() - sta->connected_at;
+	sinfo->filled |= BIT_ULL(NL80211_STA_INFO_CONNECTED_TIME);
 }
 
 static int ath6kl_get_station(struct wiphy *wiphy, struct wireless_dev *wdev,
