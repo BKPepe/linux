@@ -283,6 +283,7 @@ struct ath6kl *ath6kl_core_create(struct device *dev)
 	spin_lock_init(&ar->lock);
 	spin_lock_init(&ar->mcastpsq_lock);
 	spin_lock_init(&ar->list_lock);
+	spin_lock_init(&ar->sta_lock);
 
 	init_waitqueue_head(&ar->event_wq);
 	sema_init(&ar->sem, 1);

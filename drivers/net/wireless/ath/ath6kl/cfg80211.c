@@ -1800,8 +1800,7 @@ static int ath6kl_get_station(struct wiphy *wiphy, struct wireless_dev *wdev,
 	 * of a running AP without them, so user space does not take it for
 	 * a station that the driver has lost. No inactive time is given,
 	 * because user space has no way to poll a client of this driver
-	 * once that time is up. The station table belongs to the device,
-	 * as everywhere else in the driver.
+	 * once that time is up.
 	 */
 	if (vif->nw_type == AP_NETWORK) {
 		if (!test_bit(CONNECTED, &vif->flags))
@@ -3661,6 +3660,12 @@ void ath6kl_cfg80211_vif_cleanup(struct ath6kl_vif *vif)
 {
 	struct ath6kl *ar = vif->ar;
 	struct ath6kl_mc_filter *mc_filter, *tmp;
+
+	/*
+	 * No entry of the station table may outlive its interface. The
+	 * aggregation state of a client points to that of the interface.
+	 */
+	ath6kl_ap_flush_sta(vif);
 
 	aggr_module_destroy(vif->aggr_cntxt);
 

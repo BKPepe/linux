@@ -428,6 +428,9 @@ struct ath6kl_sta {
 	u8 apsd_info;
 	struct sk_buff_head apsdq;
 	struct aggr_info_conn *aggr_conn;
+
+	/* the AP interface that the client is connected to */
+	struct ath6kl_vif *vif;
 };
 
 struct ath6kl_version {
@@ -746,6 +749,14 @@ struct ath6kl {
 	u8 usr_bss_filter;
 	struct ath6kl_sta sta_list[AP_MAX_NUM_STA];
 	u8 sta_list_index;
+
+	/*
+	 * Protects the client that an entry of sta_list stands for (mac,
+	 * aid and vif) and the updates of sta_list_index. The data path
+	 * looks an entry up without it.
+	 */
+	spinlock_t sta_lock;
+
 	struct ath6kl_req_key ap_mode_bkey;
 	struct sk_buff_head mcastpsq;
 	u32 want_ch_switch;
@@ -931,6 +942,7 @@ void aggr_reset_state(struct aggr_info_conn *aggr_conn);
 
 struct ath6kl_sta *ath6kl_find_sta(struct ath6kl_vif *vif, const u8 *node_addr);
 struct ath6kl_sta *ath6kl_find_sta_by_aid(struct ath6kl *ar, u8 aid);
+void ath6kl_ap_flush_sta(struct ath6kl_vif *vif);
 
 void ath6kl_ready_event(void *devt, u8 *datap, u32 sw_ver, u32 abi_ver,
 			enum wmi_phy_cap cap);
