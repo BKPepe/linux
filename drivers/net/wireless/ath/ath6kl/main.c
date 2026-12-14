@@ -84,6 +84,7 @@ static void ath6kl_add_new_sta(struct ath6kl_vif *vif, u8 *mac, u16 aid,
 
 	ar->sta_list_index = ar->sta_list_index | (1 << free_slot);
 	ar->ap_stats.sta[free_slot].aid = cpu_to_le32(aid);
+	ar->sta_generation++;
 	spin_unlock_bh(&ar->sta_lock);
 
 	aggr_conn_init(vif, vif->aggr_cntxt, sta->aggr_conn);
@@ -116,6 +117,7 @@ static void ath6kl_sta_cleanup(struct ath6kl_vif *vif, u8 i)
 	sta->sta_flags = 0;
 
 	ar->sta_list_index = ar->sta_list_index & ~(1 << i);
+	ar->sta_generation++;
 	spin_unlock_bh(&ar->sta_lock);
 
 	/* empty the queued pkts in the PS queue if any */
@@ -482,6 +484,7 @@ void ath6kl_connect_ap_mode_sta(struct ath6kl_vif *vif, u16 aid, u8 *mac_addr,
 				u8 keymgmt, u8 ucipher, u8 auth,
 				u8 assoc_req_len, u8 *assoc_info, u8 apsd_info)
 {
+	struct ath6kl *ar = vif->ar;
 	u8 *ies = NULL, *wpa_ie = NULL, *pos;
 	size_t ies_len = 0;
 	struct station_info *sinfo;
@@ -547,7 +550,9 @@ void ath6kl_connect_ap_mode_sta(struct ath6kl_vif *vif, u16 aid, u8 *mac_addr,
 	if (!sinfo)
 		return;
 
-	/* TODO: sinfo.generation */
+	spin_lock_bh(&ar->sta_lock);
+	sinfo->generation = ar->sta_generation;
+	spin_unlock_bh(&ar->sta_lock);
 
 	sinfo->assoc_req_ies = ies;
 	sinfo->assoc_req_ies_len = ies_len;

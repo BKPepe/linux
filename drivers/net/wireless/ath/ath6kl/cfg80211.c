@@ -1783,12 +1783,25 @@ static bool is_rate_ht40(s32 rate, u8 *mcs, bool *sgi)
 	return false;
 }
 
+/*
+ * What the host knows about an AP client. The statistics of the firmware
+ * are not read. No inactive time is given, because user space has no way
+ * to poll a client of this driver once that time is up. The caller holds
+ * sta_lock, so the entry stands for one client all the time.
+ */
+static void ath6kl_ap_sta_info(struct ath6kl *ar, struct ath6kl_sta *sta,
+			       struct station_info *sinfo)
+{
+	sinfo->generation = ar->sta_generation;
+}
+
 static int ath6kl_get_station(struct wiphy *wiphy, struct wireless_dev *wdev,
 			      const u8 *mac, struct station_info *sinfo)
 {
 	struct net_device *dev = wdev->netdev;
 	struct ath6kl *ar = ath6kl_priv(dev);
 	struct ath6kl_vif *vif = netdev_priv(dev);
+	struct ath6kl_sta *sta;
 	long left;
 	bool sgi;
 	s32 rate;
@@ -1796,17 +1809,20 @@ static int ath6kl_get_station(struct wiphy *wiphy, struct wireless_dev *wdev,
 	u8 mcs;
 
 	/*
-	 * The statistics of an AP client are not read here. Report a client
-	 * of a running AP without them, so user space does not take it for
-	 * a station that the driver has lost. No inactive time is given,
-	 * because user space has no way to poll a client of this driver
-	 * once that time is up.
+	 * Report a client of a running AP, so user space does not take it
+	 * for a station that the driver has lost.
 	 */
 	if (vif->nw_type == AP_NETWORK) {
 		if (!test_bit(CONNECTED, &vif->flags))
 			return -ENOENT;
 
-		return ath6kl_find_sta(vif, mac) ? 0 : -ENOENT;
+		spin_lock_bh(&ar->sta_lock);
+		sta = ath6kl_find_sta(vif, mac);
+		if (sta)
+			ath6kl_ap_sta_info(ar, sta, sinfo);
+		spin_unlock_bh(&ar->sta_lock);
+
+		return sta ? 0 : -ENOENT;
 	}
 
 	if (memcmp(mac, vif->bssid, ETH_ALEN) != 0)
@@ -1896,6 +1912,46 @@ static int ath6kl_get_station(struct wiphy *wiphy, struct wireless_dev *wdev,
 	}
 
 	return 0;
+}
+
+static int ath6kl_dump_station(struct wiphy *wiphy, struct wireless_dev *wdev,
+			       int idx, u8 *mac, struct station_info *sinfo)
+{
+	struct ath6kl_vif *vif = netdev_priv(wdev->netdev);
+	struct ath6kl *ar = vif->ar;
+	struct ath6kl_sta *sta;
+	int ret = -ENOENT;
+	int i;
+
+	/* only the clients of an AP are listed */
+	if (wdev->iftype != NL80211_IFTYPE_AP &&
+	    wdev->iftype != NL80211_IFTYPE_P2P_GO)
+		return -EOPNOTSUPP;
+
+	/* it has not run as an AP yet, or its AP is stopped */
+	if (vif->nw_type != AP_NETWORK || !test_bit(CONNECTED, &vif->flags))
+		return -ENOENT;
+
+	spin_lock_bh(&ar->sta_lock);
+
+	for (i = 0; i < AP_MAX_NUM_STA; i++) {
+		sta = &ar->sta_list[i];
+
+		if (sta->vif != vif)
+			continue;
+
+		if (idx--)
+			continue;
+
+		memcpy(mac, sta->mac, ETH_ALEN);
+		ath6kl_ap_sta_info(ar, sta, sinfo);
+		ret = 0;
+		break;
+	}
+
+	spin_unlock_bh(&ar->sta_lock);
+
+	return ret;
 }
 
 static int ath6kl_set_pmksa(struct wiphy *wiphy, struct net_device *netdev,
@@ -3470,6 +3526,7 @@ static const struct cfg80211_ops ath6kl_cfg80211_ops = {
 	.join_ibss = ath6kl_cfg80211_join_ibss,
 	.leave_ibss = ath6kl_cfg80211_leave_ibss,
 	.get_station = ath6kl_get_station,
+	.dump_station = ath6kl_dump_station,
 	.set_pmksa = ath6kl_set_pmksa,
 	.del_pmksa = ath6kl_del_pmksa,
 	.flush_pmksa = ath6kl_flush_pmksa,

@@ -757,6 +757,9 @@ struct ath6kl {
 	 */
 	spinlock_t sta_lock;
 
+	/* changes with every client that comes or goes, under sta_lock */
+	int sta_generation;
+
 	struct ath6kl_req_key ap_mode_bkey;
 	struct sk_buff_head mcastpsq;
 	u32 want_ch_switch;
