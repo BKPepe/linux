@@ -457,6 +457,16 @@ void ath6kl_connect_ap_mode_bss(struct ath6kl_vif *vif, u16 channel)
 	/* after CONNECTED, which the channel work checks */
 	if (ar->last_ch != channel)
 		ath6kl_cfg80211_ch_switch_notify(vif, channel);
+
+	/* last, so that a waiting ath6kl_stop_ap() sees the AP as up */
+	if (test_and_clear_bit(AP_START_PEND, &vif->flags)) {
+		wake_up(&ar->event_wq);
+	} else if (test_and_clear_bit(AP_START_ABORTED, &vif->flags)) {
+		/* ath6kl_stop_ap() gave up waiting, so stop the AP again */
+		clear_bit(CONNECTED, &vif->flags);
+		netif_carrier_off(vif->ndev);
+		ath6kl_wmi_disconnect_cmd(ar->wmi, vif->fw_vif_idx);
+	}
 }
 
 void ath6kl_connect_ap_mode_sta(struct ath6kl_vif *vif, u16 aid, u8 *mac_addr,
