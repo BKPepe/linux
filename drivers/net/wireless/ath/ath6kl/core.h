@@ -596,6 +596,8 @@ enum ath6kl_vif_state {
 	NETDEV_MCAST_ALL_ON,
 	NETDEV_MCAST_ALL_OFF,
 	SCHED_SCANNING,
+	AP_START_PEND,
+	AP_START_ABORTED,
 };
 
 struct ath6kl_vif {

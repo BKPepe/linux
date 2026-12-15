@@ -421,6 +421,13 @@ void ath6kl_connect_ap_mode_bss(struct ath6kl_vif *vif, u16 channel)
 
 	ath6kl_dbg(ATH6KL_DBG_WLAN_CFG, "AP mode started on %u MHz\n", channel);
 
+	/* ath6kl_stop_ap() gave up on this start, so stop the AP again */
+	if (!test_bit(AP_START_PEND, &vif->flags) &&
+	    test_and_clear_bit(AP_START_ABORTED, &vif->flags)) {
+		ath6kl_wmi_disconnect_cmd(ar->wmi, vif->fw_vif_idx);
+		return;
+	}
+
 	switch (vif->auth_mode) {
 	case NONE_AUTH:
 		if (vif->prwise_crypto == WEP_CRYPT)
@@ -453,6 +460,17 @@ void ath6kl_connect_ap_mode_bss(struct ath6kl_vif *vif, u16 channel)
 	ath6kl_wmi_bssfilter_cmd(ar->wmi, vif->fw_vif_idx, NONE_BSS_FILTER, 0);
 	set_bit(CONNECTED, &vif->flags);
 	netif_carrier_on(vif->ndev);
+
+	/* after CONNECTED, so that a waiting stop sees the AP as up */
+	if (test_and_clear_bit(AP_START_PEND, &vif->flags)) {
+		wake_up(&ar->event_wq);
+	} else if (test_and_clear_bit(AP_START_ABORTED, &vif->flags)) {
+		/* ath6kl_stop_ap() gave up while this ran */
+		clear_bit(CONNECTED, &vif->flags);
+		netif_carrier_off(vif->ndev);
+		ath6kl_wmi_disconnect_cmd(ar->wmi, vif->fw_vif_idx);
+		return;
+	}
 
 	/* after CONNECTED, which the channel work checks */
 	if (ar->last_ch != channel)
