@@ -3031,9 +3031,12 @@ static int ath6kl_start_ap(struct wiphy *wiphy, struct net_device *dev,
 	memcpy(&vif->profile, &p, sizeof(p));
 	/* a report still pending from an earlier AP is not for this one */
 	ath6kl_cfg80211_ch_switch_cancel(vif);
+	set_bit(AP_START_PEND, &vif->flags);
 	res = ath6kl_wmi_ap_profile_commit(ar->wmi, vif->fw_vif_idx, &p);
-	if (res < 0)
+	if (res < 0) {
+		clear_bit(AP_START_PEND, &vif->flags);
 		return res;
+	}
 
 	return 0;
 }
@@ -3060,6 +3063,21 @@ static int ath6kl_stop_ap(struct wiphy *wiphy, struct net_device *dev,
 
 	if (vif->nw_type != AP_NETWORK)
 		return -EOPNOTSUPP;
+
+	/*
+	 * The firmware starts the AP some time after the profile commit
+	 * and reports it with a connect event. CONNECTED is only set by
+	 * that event, so wait for it before deciding whether the firmware
+	 * has to be told to stop.
+	 */
+	if (test_bit(AP_START_PEND, &vif->flags) &&
+	    test_bit(WMI_READY, &ar->flag) &&
+	    !wait_event_timeout(ar->event_wq,
+				!test_bit(AP_START_PEND, &vif->flags),
+				WMI_TIMEOUT))
+		ath6kl_warn("timeout waiting for the AP start event\n");
+	clear_bit(AP_START_PEND, &vif->flags);
+
 	if (!test_bit(CONNECTED, &vif->flags))
 		return -ENOTCONN;
 
@@ -3579,6 +3597,8 @@ void ath6kl_cfg80211_stop(struct ath6kl_vif *vif)
 	vif->sme_state = SME_DISCONNECTED;
 	clear_bit(CONNECTED, &vif->flags);
 	clear_bit(CONNECT_PEND, &vif->flags);
+	if (test_and_clear_bit(AP_START_PEND, &vif->flags))
+		wake_up(&vif->ar->event_wq);
 
 	/* Stop netdev queues, needed during recovery */
 	netif_stop_queue(vif->ndev);
@@ -3687,6 +3707,10 @@ void ath6kl_cfg80211_vif_stop(struct ath6kl_vif *vif, bool wmi_ready)
 	netif_stop_queue(vif->ndev);
 
 	clear_bit(WLAN_ENABLED, &vif->flags);
+
+	/* The callers took the interface off the list, no start event comes */
+	if (test_and_clear_bit(AP_START_PEND, &vif->flags))
+		wake_up(&vif->ar->event_wq);
 
 	if (wmi_ready) {
 		discon_issued = test_bit(CONNECTED, &vif->flags) ||
