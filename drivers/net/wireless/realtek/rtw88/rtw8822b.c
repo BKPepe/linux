@@ -2556,6 +2556,7 @@ const struct rtw_chip_info rtw8822b_hw_spec = {
 	.old_datarate_fb_limit = false,
 	.ht_supported = true,
 	.vht_supported = true,
+	.txrpt_supported = true,
 	.lps_deep_mode_supported = BIT(LPS_DEEP_MODE_LCLK),
 	.sys_func_en = 0xDC,
 	.pwr_on_seq = card_enable_flow_8822b,

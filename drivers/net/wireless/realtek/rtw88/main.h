@@ -766,6 +766,19 @@ struct rtw_txq {
 
 DECLARE_EWMA(rssi, 10, 16);
 
+struct rtw_txrpt {
+	u8 mac_id[RTW_MAX_MAC_ID_NUM];
+	u8 sta_num;
+	/* stations mac_id[2 * pair] and mac_id[2 * pair + 1] wait for the
+	 * retry report
+	 */
+	u8 pair;
+	bool busy;
+	/* stations of the last C2H_AP_REQ_TXRPT */
+	u8 rpt_mac_id[2];
+	bool rpt_valid;
+};
+
 struct rtw_sta_info {
 	struct rtw_dev *rtwdev;
 	struct ieee80211_sta *sta;
@@ -787,6 +800,12 @@ struct rtw_sta_info {
 	DECLARE_BITMAP(tid_ba, IEEE80211_NUM_TIDS);
 
 	struct rtw_ra_report ra_report;
+
+	/* TX counters read from the firmware, see rtw_fw_txrpt_start() */
+	u32 tx_failed;
+	u32 tx_retries;
+	bool tx_failed_valid;
+	bool tx_retries_valid;
 
 	bool use_cfg_mask;
 	struct cfg80211_bitrate_mask *mask;
@@ -1251,6 +1270,7 @@ struct rtw_chip_info {
 	bool path_div_supported;
 	bool ht_supported;
 	bool vht_supported;
+	bool txrpt_supported;
 	u8 lps_deep_mode_supported;
 
 	/* init values */
@@ -2082,6 +2102,7 @@ struct rtw_dev {
 	struct rtw_efuse efuse;
 	struct rtw_sec_desc sec;
 	struct rtw_traffic_stats stats;
+	struct rtw_txrpt txrpt;
 	struct rtw_regd regd;
 	struct rtw_bf_info bf_info;
 

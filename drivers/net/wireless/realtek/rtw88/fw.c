@@ -218,6 +218,132 @@ static void rtw_fw_ra_report_handle(struct rtw_dev *rtwdev, u8 *payload,
 	rtw_iterate_stas_atomic(rtwdev, rtw_fw_ra_report_iter, &ra_data);
 }
 
+struct rtw_fw_txrpt_iter_data {
+	u8 mac_id[2];
+	u16 cnt[2];
+	bool retry;
+};
+
+static void rtw_fw_txrpt_iter(void *data, struct ieee80211_sta *sta)
+{
+	struct rtw_fw_txrpt_iter_data *iter_data = data;
+	struct rtw_sta_info *si = (struct rtw_sta_info *)sta->drv_priv;
+	bool *valid;
+	u32 *cnt;
+	int i;
+
+	/* removed by rtw_sta_remove(), its mac_id may be in use again */
+	if (!si->vif)
+		return;
+
+	if (iter_data->retry) {
+		valid = &si->tx_retries_valid;
+		cnt = &si->tx_retries;
+	} else {
+		valid = &si->tx_failed_valid;
+		cnt = &si->tx_failed;
+	}
+
+	for (i = 0; i < ARRAY_SIZE(iter_data->mac_id); i++) {
+		if (si->mac_id != iter_data->mac_id[i])
+			continue;
+
+		/* The first report after the station was added can hold
+		 * counts of the previous station with this mac_id.
+		 */
+		if (*valid)
+			WRITE_ONCE(*cnt, *cnt + iter_data->cnt[i]);
+		*valid = true;
+		break;
+	}
+}
+
+static void rtw_fw_ap_req_txrpt_handle(struct rtw_dev *rtwdev, u8 *payload,
+				       u8 length)
+{
+	struct rtw_c2h_ap_req_txrpt *rpt = (struct rtw_c2h_ap_req_txrpt *)payload;
+	struct rtw_fw_txrpt_iter_data iter_data = {};
+	struct rtw_txrpt *txrpt = &rtwdev->txrpt;
+	int i;
+
+	if (!rtwdev->chip->txrpt_supported || length < sizeof(*rpt))
+		return;
+
+	for (i = 0; i < ARRAY_SIZE(rpt->sta); i++) {
+		iter_data.mac_id[i] = rpt->sta[i].mac_id;
+		iter_data.cnt[i] = le16_to_cpu(rpt->sta[i].tx_fail);
+		txrpt->rpt_mac_id[i] = rpt->sta[i].mac_id;
+	}
+	txrpt->rpt_valid = true;
+
+	rtw_dbg(rtwdev, RTW_DBG_FW,
+		"txrpt macid %u ok %u fail %u, macid %u ok %u fail %u\n",
+		rpt->sta[0].mac_id, le16_to_cpu(rpt->sta[0].tx_ok),
+		iter_data.cnt[0], rpt->sta[1].mac_id,
+		le16_to_cpu(rpt->sta[1].tx_ok), iter_data.cnt[1]);
+
+	rtw_iterate_stas_atomic(rtwdev, rtw_fw_txrpt_iter, &iter_data);
+}
+
+static u8 rtw_fw_txrpt_mac_id(const struct rtw_txrpt *txrpt, int i)
+{
+	int n = txrpt->pair * 2 + i;
+
+	return n < txrpt->sta_num ? txrpt->mac_id[n] : RTW_TXRPT_NO_STA;
+}
+
+static void rtw_fw_txrpt_send(struct rtw_dev *rtwdev);
+
+static void rtw_fw_spc_stat_handle(struct rtw_dev *rtwdev, u8 *payload,
+				   u8 length)
+{
+	struct rtw_c2h_spc_stat *stat = (struct rtw_c2h_spc_stat *)payload;
+	struct rtw_fw_txrpt_iter_data iter_data = { .retry = true };
+	struct rtw_txrpt *txrpt = &rtwdev->txrpt;
+	int i;
+
+	if (!rtwdev->chip->txrpt_supported || length < sizeof(*stat) ||
+	    stat->idx != RTW_C2H_SPC_STAT_RTY_CNT)
+		return;
+
+	/* The failure report of the same request comes right before this one
+	 * and names the stations. Without it the stations are unknown.
+	 */
+	if (!txrpt->rpt_valid) {
+		rtw_dbg(rtwdev, RTW_DBG_FW, "txrpt retry report dropped\n");
+		return;
+	}
+	txrpt->rpt_valid = false;
+
+	for (i = 0; i < ARRAY_SIZE(stat->sta); i++) {
+		iter_data.mac_id[i] = txrpt->rpt_mac_id[i];
+		iter_data.cnt[i] = le16_to_cpu(stat->sta[i].retry);
+	}
+
+	rtw_dbg(rtwdev, RTW_DBG_FW,
+		"txrpt pair %u macid %u total %u retry %u, macid %u total %u retry %u\n",
+		txrpt->pair, iter_data.mac_id[0],
+		le16_to_cpu(stat->sta[0].total), iter_data.cnt[0],
+		iter_data.mac_id[1], le16_to_cpu(stat->sta[1].total),
+		iter_data.cnt[1]);
+
+	rtw_iterate_stas_atomic(rtwdev, rtw_fw_txrpt_iter, &iter_data);
+
+	/* a late answer to an earlier request */
+	if (!txrpt->busy ||
+	    iter_data.mac_id[0] != rtw_fw_txrpt_mac_id(txrpt, 0) ||
+	    iter_data.mac_id[1] != rtw_fw_txrpt_mac_id(txrpt, 1))
+		return;
+
+	txrpt->pair++;
+	if (txrpt->pair * 2 < txrpt->sta_num &&
+	    !test_bit(RTW_FLAG_SCANNING, rtwdev->flags) &&
+	    !test_bit(RTW_FLAG_LEISURE_PS, rtwdev->flags))
+		rtw_fw_txrpt_send(rtwdev);
+	else
+		txrpt->busy = false;
+}
+
 struct rtw_beacon_filter_iter_data {
 	struct rtw_dev *rtwdev;
 	u8 *payload;
@@ -335,6 +461,12 @@ void rtw_fw_c2h_cmd_handle(struct rtw_dev *rtwdev, struct sk_buff *skb)
 		break;
 	case C2H_RA_RPT:
 		rtw_fw_ra_report_handle(rtwdev, c2h->payload, len);
+		break;
+	case C2H_AP_REQ_TXRPT:
+		rtw_fw_ap_req_txrpt_handle(rtwdev, c2h->payload, len);
+		break;
+	case C2H_SPC_STAT:
+		rtw_fw_spc_stat_handle(rtwdev, c2h->payload, len);
 		break;
 	case C2H_ADAPTIVITY:
 		rtw_fw_adaptivity_result(rtwdev, c2h->payload, len);
@@ -732,6 +864,89 @@ void rtw_fw_send_rssi_info(struct rtw_dev *rtwdev, struct rtw_sta_info *si)
 	SET_RSSI_INFO_STBC(h2c_pkt, stbc_en);
 
 	rtw_fw_send_h2c_command(rtwdev, h2c_pkt);
+}
+
+static void rtw_fw_txrpt_collect_iter(void *data, struct ieee80211_sta *sta)
+{
+	struct rtw_txrpt *txrpt = data;
+	struct rtw_sta_info *si = (struct rtw_sta_info *)sta->drv_priv;
+
+	if (!si->vif || si->vif->type != NL80211_IFTYPE_AP)
+		return;
+
+	if (txrpt->sta_num < ARRAY_SIZE(txrpt->mac_id))
+		txrpt->mac_id[txrpt->sta_num++] = si->mac_id;
+}
+
+static void rtw_fw_txrpt_send(struct rtw_dev *rtwdev)
+{
+	struct rtw_txrpt *txrpt = &rtwdev->txrpt;
+	u8 h2c_pkt[H2C_PKT_SIZE] = {0};
+
+	/* a failure report without its retry report must not name the
+	 * stations of the next one
+	 */
+	txrpt->rpt_valid = false;
+
+	SET_H2C_CMD_ID_CLASS(h2c_pkt, H2C_CMD_AP_REQ_TXRPT);
+	SET_AP_REQ_TXRPT_STA1_MACID(h2c_pkt, rtw_fw_txrpt_mac_id(txrpt, 0));
+	SET_AP_REQ_TXRPT_STA2_MACID(h2c_pkt, rtw_fw_txrpt_mac_id(txrpt, 1));
+
+	/* sent and failed frames, answered by C2H_AP_REQ_TXRPT */
+	rtw_fw_send_h2c_command(rtwdev, h2c_pkt);
+
+	/* sent frames and retries, answered by C2H_SPC_STAT */
+	SET_AP_REQ_TXRPT_RTY_CNT_MACID(h2c_pkt, 1);
+	rtw_fw_send_h2c_command(rtwdev, h2c_pkt);
+}
+
+/* Ask the firmware for the TX counters of all stations. It clears them on
+ * read and they stop at 0xffff, so they are read every watchdog period.
+ * One pair of stations is asked for at a time and the next pair follows
+ * when the retry report for the pair arrives.
+ */
+void rtw_fw_txrpt_start(struct rtw_dev *rtwdev)
+{
+	struct rtw_txrpt *txrpt = &rtwdev->txrpt;
+
+	lockdep_assert_held(&rtwdev->mutex);
+
+	if (!rtwdev->chip->txrpt_supported)
+		return;
+
+	if (txrpt->busy)
+		rtw_dbg(rtwdev, RTW_DBG_FW, "no TX retry report for pair %u\n",
+			txrpt->pair);
+
+	txrpt->sta_num = 0;
+	txrpt->pair = 0;
+	rtw_iterate_stas_atomic(rtwdev, rtw_fw_txrpt_collect_iter, txrpt);
+
+	txrpt->busy = txrpt->sta_num > 0;
+	if (txrpt->busy)
+		rtw_fw_txrpt_send(rtwdev);
+}
+
+/* Read the counters of a new station right away. The answer is dropped,
+ * it holds only what an earlier station with this mac_id left behind. If a
+ * request is still out, or the answer comes before mac80211 lists the
+ * station, the first periodic report is dropped instead.
+ */
+void rtw_fw_txrpt_sta_add(struct rtw_dev *rtwdev, struct rtw_sta_info *si)
+{
+	struct rtw_txrpt *txrpt = &rtwdev->txrpt;
+
+	lockdep_assert_held(&rtwdev->mutex);
+
+	if (!rtwdev->chip->txrpt_supported ||
+	    si->vif->type != NL80211_IFTYPE_AP || txrpt->busy)
+		return;
+
+	txrpt->mac_id[0] = si->mac_id;
+	txrpt->sta_num = 1;
+	txrpt->pair = 0;
+	txrpt->busy = true;
+	rtw_fw_txrpt_send(rtwdev);
 }
 
 void rtw_fw_send_ra_info(struct rtw_dev *rtwdev, struct rtw_sta_info *si,

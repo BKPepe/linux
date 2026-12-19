@@ -50,10 +50,12 @@
 
 enum rtw_c2h_cmd_id {
 	C2H_CCX_TX_RPT = 0x03,
+	C2H_AP_REQ_TXRPT = 0x04,
 	C2H_BT_INFO = 0x09,
 	C2H_BT_MP_INFO = 0x0b,
 	C2H_BT_HID_INFO = 0x45,
 	C2H_RA_RPT = 0x0c,
+	C2H_SPC_STAT = 0x0d,
 	C2H_HW_FEATURE_REPORT = 0x19,
 	C2H_WLAN_INFO = 0x27,
 	C2H_WLAN_RFON = 0x32,
@@ -97,6 +99,30 @@ struct rtw_c2h_ra_rpt {
 
 #define RTW_C2H_RA_RPT_RATE	GENMASK(6, 0)
 #define RTW_C2H_RA_RPT_SGI	BIT(7)
+
+/* answer to H2C_CMD_AP_REQ_TXRPT, counters are cleared on read */
+struct rtw_c2h_ap_req_txrpt {
+	struct {
+		u8 mac_id;
+		__le16 tx_ok;
+		__le16 tx_fail;
+		u8 init_rate;
+	} __packed sta[2];
+} __packed;
+
+#define RTW_C2H_SPC_STAT_RTY_CNT	0x02
+#define RTW_TXRPT_NO_STA		0xff
+
+/* answer to H2C_CMD_AP_REQ_TXRPT with RTY_CNT_MACID set, it carries no
+ * mac_id, the C2H_AP_REQ_TXRPT right before it names the stations
+ */
+struct rtw_c2h_spc_stat {
+	u8 idx;
+	struct {
+		__le16 total;
+		__le16 retry;
+	} __packed sta[2];
+} __packed;
 
 struct rtw_h2c_register {
 	u32 w0;
@@ -557,6 +583,7 @@ static inline void rtw_h2c_pkt_set_header(u8 *h2c_pkt, u8 sub_id)
 #define H2C_CMD_DEFAULT_PORT		0x2c
 #define H2C_CMD_RA_INFO			0x40
 #define H2C_CMD_RSSI_MONITOR		0x42
+#define H2C_CMD_AP_REQ_TXRPT		0x43
 #define H2C_CMD_RA_INFO_HI		0x46
 #define H2C_CMD_BCN_FILTER_OFFLOAD_P0	0x56
 #define H2C_CMD_BCN_FILTER_OFFLOAD_P1	0x57
@@ -656,6 +683,12 @@ static inline void rtw_h2c_pkt_set_header(u8 *h2c_pkt, u8 sub_id)
 	le32p_replace_bits((__le32 *)(h2c_pkt) + 0x00, value, GENMASK(31, 24))
 #define SET_RSSI_INFO_STBC(h2c_pkt, value)                                     \
 	le32p_replace_bits((__le32 *)(h2c_pkt) + 0x01, value, BIT(1))
+#define SET_AP_REQ_TXRPT_STA1_MACID(h2c_pkt, value)			       \
+	le32p_replace_bits((__le32 *)(h2c_pkt) + 0x00, value, GENMASK(15, 8))
+#define SET_AP_REQ_TXRPT_STA2_MACID(h2c_pkt, value)			       \
+	le32p_replace_bits((__le32 *)(h2c_pkt) + 0x00, value, GENMASK(23, 16))
+#define SET_AP_REQ_TXRPT_RTY_CNT_MACID(h2c_pkt, value)			       \
+	le32p_replace_bits((__le32 *)(h2c_pkt) + 0x00, value, BIT(25))
 #define SET_RA_INFO_MACID(h2c_pkt, value)                                      \
 	le32p_replace_bits((__le32 *)(h2c_pkt) + 0x00, value, GENMASK(15, 8))
 #define SET_RA_INFO_RATE_ID(h2c_pkt, value)                                    \
@@ -846,6 +879,8 @@ void rtw_fw_coex_query_hid_info(struct rtw_dev *rtwdev, u8 sub_id, u8 data);
 
 void rtw_fw_bt_wifi_control(struct rtw_dev *rtwdev, u8 op_code, u8 *data);
 void rtw_fw_send_rssi_info(struct rtw_dev *rtwdev, struct rtw_sta_info *si);
+void rtw_fw_txrpt_start(struct rtw_dev *rtwdev);
+void rtw_fw_txrpt_sta_add(struct rtw_dev *rtwdev, struct rtw_sta_info *si);
 void rtw_fw_send_ra_info(struct rtw_dev *rtwdev, struct rtw_sta_info *si,
 			 bool reset_ra_mask);
 void rtw_fw_media_status_report(struct rtw_dev *rtwdev, u8 mac_id, bool conn);

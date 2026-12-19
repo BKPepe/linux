@@ -281,6 +281,7 @@ static void rtw_watch_dog_work(struct work_struct *work)
 	rtw_coex_active_query_bt_info(rtwdev);
 
 	rtw_phy_dynamic_mechanism(rtwdev);
+	rtw_fw_txrpt_start(rtwdev);
 
 	rtw_hci_dynamic_rx_agg(rtwdev,
 			       tx_unicast_mbps >= 1 || rx_unicast_mbps >= 1);
@@ -364,6 +365,8 @@ int rtw_sta_add(struct rtw_dev *rtwdev, struct ieee80211_sta *sta,
 	si->sta = sta;
 	si->vif = vif;
 	si->init_ra_lv = 1;
+	si->tx_failed_valid = false;
+	si->tx_retries_valid = false;
 	ewma_rssi_init(&si->avg_rssi);
 	for (i = 0; i < ARRAY_SIZE(sta->txq); i++)
 		rtw_txq_init(rtwdev, sta->txq[i]);
@@ -371,6 +374,7 @@ int rtw_sta_add(struct rtw_dev *rtwdev, struct ieee80211_sta *sta,
 
 	rtw_update_sta_info(rtwdev, si, true);
 	rtw_fw_media_status_report(rtwdev, si->mac_id, true);
+	rtw_fw_txrpt_sta_add(rtwdev, si);
 
 	rtwdev->sta_cnt++;
 	rtwdev->beacon_loss = false;
@@ -1580,6 +1584,9 @@ void rtw_core_stop(struct rtw_dev *rtwdev)
 
 	rtwdev->csa.vif = NULL;
 	cancel_delayed_work(&rtwdev->csa.beacon_work);
+
+	rtwdev->txrpt.busy = false;
+	rtwdev->txrpt.rpt_valid = false;
 
 	rtwdev->chip->ops->power_off(rtwdev);
 }

@@ -797,9 +797,17 @@ static void rtw_ops_sta_statistics(struct ieee80211_hw *hw,
 				   struct station_info *sinfo)
 {
 	struct rtw_sta_info *si = (struct rtw_sta_info *)sta->drv_priv;
+	struct rtw_dev *rtwdev = hw->priv;
 
 	sinfo->txrate = si->ra_report.txrate;
 	sinfo->filled |= BIT_ULL(NL80211_STA_INFO_TX_BITRATE);
+
+	if (rtwdev->chip->txrpt_supported && vif->type == NL80211_IFTYPE_AP) {
+		sinfo->tx_failed = READ_ONCE(si->tx_failed);
+		sinfo->tx_retries = READ_ONCE(si->tx_retries);
+		sinfo->filled |= BIT_ULL(NL80211_STA_INFO_TX_FAILED) |
+				 BIT_ULL(NL80211_STA_INFO_TX_RETRIES);
+	}
 }
 
 static void rtw_ops_flush(struct ieee80211_hw *hw,
