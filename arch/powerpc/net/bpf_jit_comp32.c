@@ -321,6 +321,36 @@ static void bpf_jit_emit_restore_volatile(u32 *image, struct codegen_context *ct
 	EMIT(PPC_RAW_ADDI(_R1, _R1, BPF_PPC_CALL_FRAME));
 }
 
+/* Load-acquire and store-release, the verifier allows the 64-bit ones only on 64-bit CPUs */
+static void bpf_jit_emit_atomic_ld_st(u32 *image, struct codegen_context *ctx,
+				      const struct bpf_insn *insn)
+{
+	int dst_reg = bpf_to_ppc(insn->dst_reg);
+	int src_reg = bpf_to_ppc(insn->src_reg);
+	bool load = insn->imm == BPF_LOAD_ACQ;
+
+	if (!load && IS_ENABLED(CONFIG_SMP))
+		EMIT(PPC_RAW_SYNC());
+
+	switch (BPF_SIZE(insn->code)) {
+	case BPF_B:
+		EMIT(load ? PPC_RAW_LBZ(dst_reg, src_reg, insn->off) :
+			    PPC_RAW_STB(src_reg, dst_reg, insn->off));
+		break;
+	case BPF_H:
+		EMIT(load ? PPC_RAW_LHZ(dst_reg, src_reg, insn->off) :
+			    PPC_RAW_STH(src_reg, dst_reg, insn->off));
+		break;
+	case BPF_W:
+		EMIT(load ? PPC_RAW_LWZ(dst_reg, src_reg, insn->off) :
+			    PPC_RAW_STW(src_reg, dst_reg, insn->off));
+		break;
+	}
+
+	if (load && IS_ENABLED(CONFIG_SMP))
+		EMIT(PPC_RAW_SYNC());
+}
+
 /* The CPU has no 64-bit atomic instructions, so call the same functions as the interpreter */
 static int bpf_jit_emit_atomic64(u32 *image, u32 *fimage, struct codegen_context *ctx,
 				 const struct bpf_insn *insn)
@@ -1144,7 +1174,20 @@ int bpf_jit_build_body(struct bpf_prog *fp, u32 *image, u32 *fimage, struct code
 		/*
 		 * BPF_STX ATOMIC (atomic ops)
 		 */
+		case BPF_STX | BPF_ATOMIC | BPF_B:
+		case BPF_STX | BPF_ATOMIC | BPF_H:
 		case BPF_STX | BPF_ATOMIC | BPF_W:
+			if (bpf_atomic_is_load_store(&insn[i])) {
+				bpf_jit_emit_atomic_ld_st(image, ctx, &insn[i]);
+				if (imm == BPF_LOAD_ACQ && !fp->aux->verifier_zext)
+					EMIT(PPC_RAW_LI(dst_reg_h, 0));
+				break;
+			} else if (size != BPF_W) {
+				pr_err_ratelimited("eBPF filter atomic op code %02x (@%d) unsupported\n",
+						   code, i);
+				return -EOPNOTSUPP;
+			}
+
 			save_reg = _R0;
 			ret_reg = src_reg;
 
