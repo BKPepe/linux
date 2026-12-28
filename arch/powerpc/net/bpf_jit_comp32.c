@@ -397,6 +397,57 @@ static int bpf_jit_emit_atomic64(u32 *image, u32 *fimage, struct codegen_context
 	return 0;
 }
 
+static u64 jit_mod64_u64(u64 dividend, u64 divisor)
+{
+	u64 rem;
+
+	div64_u64_rem(dividend, divisor, &rem);
+
+	return rem;
+}
+
+static s64 jit_mod64_s64(s64 dividend, s64 divisor)
+{
+	return dividend - div64_s64(dividend, divisor) * divisor;
+}
+
+/* 64-bit division and modulo. The dividend is in src2_reg, see bpf_jit_build_body() */
+static int bpf_jit_emit_divmod64(u32 *image, u32 *fimage, struct codegen_context *ctx,
+				 const struct bpf_insn *insn, int src2_reg)
+{
+	int src_reg = bpf_to_ppc(insn->src_reg);
+	void *func;
+	int ret;
+
+	if (BPF_OP(insn->code) == BPF_DIV)
+		func = insn->off ? (void *)div64_s64 : (void *)div64_u64;
+	else
+		func = insn->off ? (void *)jit_mod64_s64 : (void *)jit_mod64_u64;
+
+	ctx->seen |= SEEN_FUNC;
+	bpf_jit_emit_save_volatile(image, ctx);
+
+	bpf_jit_emit_mr64(image, ctx, _R4, src2_reg);
+	if (BPF_SRC(insn->code) == BPF_K) {
+		PPC_LI32(_R6, insn->imm);
+		PPC_EX32(_R5, insn->imm);
+	} else if (src_reg == _R4) {
+		/* The dividend is there now, so take the divisor from the stack */
+		EMIT(PPC_RAW_LWZ(_R6, _R1, BPF_PPC_CALL_SAVE(_R4)));
+		EMIT(PPC_RAW_LWZ(_R5, _R1, BPF_PPC_CALL_SAVE(_R3)));
+	} else {
+		bpf_jit_emit_mr64(image, ctx, _R6, src_reg);
+	}
+
+	ret = bpf_jit_emit_func_call_rel(image, fimage, ctx, (u32)func);
+	if (ret)
+		return ret;
+
+	bpf_jit_emit_restore_volatile(image, ctx, bpf_to_ppc(insn->dst_reg));
+
+	return 0;
+}
+
 static int bpf_jit_emit_tail_call(u32 *image, struct codegen_context *ctx, u32 out)
 {
 	/*
@@ -644,9 +695,11 @@ int bpf_jit_build_body(struct bpf_prog *fp, u32 *image, u32 *fimage, struct code
 			EMIT(PPC_RAW_SUB(dst_reg, src2_reg, _R0));
 			break;
 		case BPF_ALU64 | BPF_DIV | BPF_X: /* dst /= src */
-			return -EOPNOTSUPP;
 		case BPF_ALU64 | BPF_MOD | BPF_X: /* dst %= src */
-			return -EOPNOTSUPP;
+			ret = bpf_jit_emit_divmod64(image, fimage, ctx, &insn[i], src2_reg);
+			if (ret)
+				return ret;
+			break;
 		case BPF_ALU | BPF_DIV | BPF_K: /* (u32) dst /= (u32) imm */
 			if (!imm)
 				return -EINVAL;
@@ -694,8 +747,12 @@ int bpf_jit_build_body(struct bpf_prog *fp, u32 *image, u32 *fimage, struct code
 			if (!imm)
 				return -EINVAL;
 			/* Without a sign, a negative imm is a large number */
-			if (!is_power_of_2(abs_imm) || (!off && imm < 0))
-				return -EOPNOTSUPP;
+			if (!is_power_of_2(abs_imm) || (!off && imm < 0)) {
+				ret = bpf_jit_emit_divmod64(image, fimage, ctx, &insn[i], src2_reg);
+				if (ret)
+					return ret;
+				break;
+			}
 			if (abs_imm == 1) {
 				EMIT(PPC_RAW_LI(dst_reg, 0));
 				EMIT(PPC_RAW_LI(dst_reg_h, 0));
@@ -716,8 +773,12 @@ int bpf_jit_build_body(struct bpf_prog *fp, u32 *image, u32 *fimage, struct code
 			if (!imm)
 				return -EINVAL;
 			/* Without a sign, a negative imm is a large number */
-			if (!is_power_of_2(abs_imm) || (!off && imm < 0))
-				return -EOPNOTSUPP;
+			if (!is_power_of_2(abs_imm) || (!off && imm < 0)) {
+				ret = bpf_jit_emit_divmod64(image, fimage, ctx, &insn[i], src2_reg);
+				if (ret)
+					return ret;
+				break;
+			}
 
 			if (abs_imm == 1) {
 				EMIT(PPC_RAW_MR(dst_reg, src2_reg));
