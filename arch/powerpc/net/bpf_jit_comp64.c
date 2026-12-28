@@ -1564,9 +1564,19 @@ emit_clear:
 			if (size != BPF_DW && insn_is_zext(&insn[i + 1]))
 				addrs[++i] = ctx->idx * 4;
 
-			if (BPF_MODE(code) == BPF_PROBE_MEM) {
+			if (BPF_MODE(code) == BPF_PROBE_MEM || BPF_MODE(code) == BPF_PROBE_MEMSX) {
+				int insn_idx = ctx->idx - 1;
+				int jmp_off = 4;
+
+				/* Some signed loads need a second instruction, see above */
+				if (BPF_MODE(code) == BPF_PROBE_MEMSX &&
+				    (size == BPF_B || (size == BPF_W && off % 4))) {
+					insn_idx -= 1;
+					jmp_off += 4;
+				}
+
 				ret = bpf_add_extable_entry(fp, image, fimage, pass, ctx,
-							    ctx->idx - 1, 4, dst_reg, code);
+							    insn_idx, jmp_off, dst_reg, code);
 				if (ret)
 					return ret;
 			}
