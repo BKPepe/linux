@@ -273,6 +273,130 @@ int bpf_jit_emit_func_call_rel(u32 *image, u32 *fimage, struct codegen_context *
 	return 0;
 }
 
+/*
+ * Some BPF instructions are done by a function of the kernel. Unlike BPF_CALL,
+ * they must not change BPF_REG_0 to BPF_REG_5, so save the volatile registers
+ * that the program uses in a stack frame of their own.
+ */
+#define BPF_PPC_CALL_FRAME	round_up(STACK_FRAME_MIN_SIZE + 10 * 4, 16)
+#define BPF_PPC_CALL_SAVE(reg)	(STACK_FRAME_MIN_SIZE + 4 * ((reg) - _R3))
+
+static bool bpf_jit_is_live_volatile(u32 *image, struct codegen_context *ctx, int reg)
+{
+	/* The first pass does not know all registers yet, so reserve space for all of them */
+	return !image || bpf_is_seen_register(ctx, reg);
+}
+
+static void bpf_jit_emit_save_volatile(u32 *image, struct codegen_context *ctx)
+{
+	int i;
+
+	EMIT(PPC_RAW_STWU(_R1, _R1, -BPF_PPC_CALL_FRAME));
+	for (i = _R3; i <= _R12; i++)
+		if (bpf_jit_is_live_volatile(image, ctx, i))
+			EMIT(PPC_RAW_STW(i, _R1, BPF_PPC_CALL_SAVE(i)));
+}
+
+/* Copy a 64-bit value from one pair of registers to another */
+static void bpf_jit_emit_mr64(u32 *image, struct codegen_context *ctx, int dst_reg, int src_reg)
+{
+	if (dst_reg == src_reg)
+		return;
+
+	EMIT(PPC_RAW_MR(dst_reg, src_reg));
+	EMIT(PPC_RAW_MR(dst_reg - 1, src_reg - 1));
+}
+
+/* Restore the registers, except for ret_reg, which gets the result when it is not 0 */
+static void bpf_jit_emit_restore_volatile(u32 *image, struct codegen_context *ctx, int ret_reg)
+{
+	int i;
+
+	if (ret_reg)
+		bpf_jit_emit_mr64(image, ctx, ret_reg, _R4);
+
+	for (i = _R3; i <= _R12; i++)
+		if (bpf_jit_is_live_volatile(image, ctx, i) && i != ret_reg && i != ret_reg - 1)
+			EMIT(PPC_RAW_LWZ(i, _R1, BPF_PPC_CALL_SAVE(i)));
+	EMIT(PPC_RAW_ADDI(_R1, _R1, BPF_PPC_CALL_FRAME));
+}
+
+/* The CPU has no 64-bit atomic instructions, so call the same functions as the interpreter */
+static int bpf_jit_emit_atomic64(u32 *image, u32 *fimage, struct codegen_context *ctx,
+				 const struct bpf_insn *insn)
+{
+	int dst_reg = bpf_to_ppc(insn->dst_reg);
+	int src_reg = bpf_to_ppc(insn->src_reg);
+	int ret_reg = insn->imm & BPF_FETCH ? src_reg : 0;
+	void *func;
+	int ret;
+
+	switch (insn->imm) {
+	case BPF_ADD:
+		func = atomic64_add;
+		break;
+	case BPF_ADD | BPF_FETCH:
+		func = atomic64_fetch_add;
+		break;
+	case BPF_AND:
+		func = atomic64_and;
+		break;
+	case BPF_AND | BPF_FETCH:
+		func = atomic64_fetch_and;
+		break;
+	case BPF_OR:
+		func = atomic64_or;
+		break;
+	case BPF_OR | BPF_FETCH:
+		func = atomic64_fetch_or;
+		break;
+	case BPF_XOR:
+		func = atomic64_xor;
+		break;
+	case BPF_XOR | BPF_FETCH:
+		func = atomic64_fetch_xor;
+		break;
+	case BPF_XCHG:
+		func = atomic64_xchg;
+		break;
+	case BPF_CMPXCHG:
+		func = atomic64_cmpxchg;
+		ret_reg = bpf_to_ppc(BPF_REG_0);
+		break;
+	default:
+		pr_err_ratelimited("eBPF filter atomic op code %02x unsupported\n", insn->code);
+		return -EOPNOTSUPP;
+	}
+
+	ctx->seen |= SEEN_FUNC;
+	bpf_jit_emit_save_volatile(image, ctx);
+
+	/* The address goes to r0 first, because dst_reg can be one of the argument registers */
+	EMIT(PPC_RAW_ADDI(_R0, dst_reg, insn->off));
+	if (insn->imm == BPF_CMPXCHG) {
+		/* s64 atomic64_cmpxchg(atomic64_t *v, s64 old, s64 new) */
+		bpf_jit_emit_mr64(image, ctx, _R8, src_reg);
+		bpf_jit_emit_mr64(image, ctx, _R6, bpf_to_ppc(BPF_REG_0));
+		EMIT(PPC_RAW_MR(_R3, _R0));
+	} else if (insn->imm == BPF_XCHG) {
+		/* s64 atomic64_xchg(atomic64_t *v, s64 new) */
+		bpf_jit_emit_mr64(image, ctx, _R6, src_reg);
+		EMIT(PPC_RAW_MR(_R3, _R0));
+	} else {
+		/* void atomic64_add(s64 i, atomic64_t *v) and so on */
+		bpf_jit_emit_mr64(image, ctx, _R4, src_reg);
+		EMIT(PPC_RAW_MR(_R5, _R0));
+	}
+
+	ret = bpf_jit_emit_func_call_rel(image, fimage, ctx, (u32)func);
+	if (ret)
+		return ret;
+
+	bpf_jit_emit_restore_volatile(image, ctx, ret_reg);
+
+	return 0;
+}
+
 static int bpf_jit_emit_tail_call(u32 *image, struct codegen_context *ctx, u32 out)
 {
 	/*
@@ -1040,7 +1164,10 @@ int bpf_jit_build_body(struct bpf_prog *fp, u32 *image, u32 *fimage, struct code
 			break;
 
 		case BPF_STX | BPF_ATOMIC | BPF_DW: /* *(u64 *)(dst + off) += src */
-			return -EOPNOTSUPP;
+			ret = bpf_jit_emit_atomic64(image, fimage, ctx, &insn[i]);
+			if (ret)
+				return ret;
+			break;
 
 		/*
 		 * BPF_LDX
