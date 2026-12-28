@@ -1505,10 +1505,13 @@ emit_clear:
 				PPC_BCC_SHORT(COND_GT, (ctx->idx + 3) * 4);
 				EMIT(PPC_RAW_LI(dst_reg, 0));
 				/*
-				 * Check if 'off' is word aligned for BPF_DW, because
-				 * we might generate two instructions.
+				 * Check if 'off' is word aligned for BPF_DW and for
+				 * BPF_W with BPF_PROBE_MEMSX, because we might generate
+				 * two instructions.
 				 */
 				if ((BPF_SIZE(code) == BPF_DW && (off & 3)) ||
+				    (BPF_SIZE(code) == BPF_W &&
+				     BPF_MODE(code) == BPF_PROBE_MEMSX && (off & 3)) ||
 				    (BPF_SIZE(code) == BPF_B &&
 				     BPF_MODE(code) == BPF_PROBE_MEMSX) ||
 				    (BPF_SIZE(code) == BPF_B && BPF_MODE(code) == BPF_MEMSX))
@@ -1527,7 +1530,13 @@ emit_clear:
 					EMIT(PPC_RAW_LHA(dst_reg, src_reg, off));
 					break;
 				case BPF_W:
-					EMIT(PPC_RAW_LWA(dst_reg, src_reg, off));
+					/* lwa can only encode a multiple of 4 */
+					if (off % 4) {
+						EMIT(PPC_RAW_LWZ(dst_reg, src_reg, off));
+						EMIT(PPC_RAW_EXTSW(dst_reg, dst_reg));
+					} else {
+						EMIT(PPC_RAW_LWA(dst_reg, src_reg, off));
+					}
 					break;
 				}
 			} else {
